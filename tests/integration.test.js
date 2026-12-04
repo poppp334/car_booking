@@ -178,6 +178,13 @@ function createEnv(email) {
         })
       })
     },
+    ContentService: {
+      MimeType: { JAVASCRIPT: 'application/javascript' },
+      createTextOutput: (text) => {
+        const out = { text: String(text), setMimeType: () => out, getContent: () => out.text };
+        return out;
+      }
+    },
     UrlFetchApp: {
       fetch: (url, opts) => { state.lineCalls.push({ url: url, opts: opts }); return {}; }
     },
@@ -593,4 +600,18 @@ test('password reset is editor-only and yields a working password', () => {
   const password = /รหัสผ่าน: (\S+)/.exec(out)[1];
   assert.equal(app.R.authLogin_('admin', password).user.Role, 'Admin');
   assert.throws(() => app.R.authLogin_('admin', 'vb1a2b3c4'), /ไม่ถูกต้อง/);
+});
+
+test('the JSONP transport wraps the gateway for cross-origin clients', () => {
+  const { app } = authApp();
+  const out = app.R.jsonp_({ action: 'authState', callback: 'cb', args: '[]', token: '' });
+  const body = out.getContent();
+  assert.ok(body.startsWith('cb('), 'must be a script callback');
+  const payload = JSON.parse(body.slice(3, -1));
+  assert.equal(payload.ok, true);
+  assert.equal(payload.data.user, null);
+
+  // A hostile callback name is replaced, never echoed into the script.
+  const evil = app.R.jsonp_({ action: 'authState', callback: 'alert(1);//', args: '[]', token: '' });
+  assert.ok(evil.getContent().startsWith('callback('));
 });

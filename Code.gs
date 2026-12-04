@@ -1835,12 +1835,28 @@ function setupTriggers() {
  * ========================================================================= */
 
 function doGet(e) {
+  var p = (e && e.parameter) || {};
+  // JSONP transport: the static site on GitHub Pages has no way to read a
+  // cross-origin fetch from Apps Script, but a <script> tag works everywhere.
+  if (p.action) return jsonp_(p);
+
   var template = HtmlService.createTemplateFromFile('Index');
-  template.query = (e && e.parameter) || {};
+  template.query = p;
   return template.evaluate()
     .setTitle(APP.title)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+/** Wrap api() in a callback so any origin can consume it via <script src>. */
+function jsonp_(p) {
+  var callback = String(p.callback || 'callback');
+  if (!/^[A-Za-z_$][A-Za-z0-9_$]{0,64}$/.test(callback)) callback = 'callback';
+  var args = [];
+  try { args = JSON.parse(String(p.args || '[]')); } catch (err) { args = []; }
+  var result = api(String(p.action), args, String(p.token || ''));
+  return ContentService.createTextOutput(callback + '(' + JSON.stringify(result) + ')')
+    .setMimeType(ContentService.MimeType.JAVASCRIPT);
 }
 
 /* =========================================================================
@@ -2497,7 +2513,10 @@ var ACTIONS = {
   getSettingsAdmin: getSettingsAdmin,
   saveSettings: saveSettings,
   listAudit: listAudit,
-  seedExamples: seedExamples
+  seedExamples: seedExamples,
+  setupSpreadsheet: function () { requireRole_(['Admin']); return setupSpreadsheet(); },
+  setupTriggers: function () { requireRole_(['Admin']); return setupTriggers(); },
+  dailyBackup: function () { requireRole_(['Admin']); return dailyBackup(); }
 };
 
 /* Node test bridge: expose internals to node:test, never to Apps Script. */
@@ -2562,6 +2581,7 @@ if (typeof module !== 'undefined' && module.exports) {
     ensureAdminCredentials_: ensureAdminCredentials_,
     resetAdminPassword: resetAdminPassword,
     readSession_: readSession_,
+    jsonp_: jsonp_,
     hashPassword_: hashPassword_
   };
 }

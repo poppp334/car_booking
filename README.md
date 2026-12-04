@@ -1,5 +1,18 @@
 # ระบบจองยานพาหนะออนไลน์ — Vehicle Booking System
 
+Two deployables live in this repo:
+
+| Path | What | Where |
+|---|---|---|
+| `docs/` | Static SPA (login, user area, admin area) — **use this** | GitHub Pages |
+| `Code.gs` | Apps Script backend + Google Sheets as the database | Apps Script Web App |
+| `Index.html` | Legacy all-in-one Apps Script UI | Apps Script Web App |
+
+The static site talks to the backend through a JSONP `doGet` endpoint
+(`?action=...&args=[...]&token=...&callback=...`), because Apps Script sends no
+CORS headers. Set the backend URL in `docs/assets/config.js`.
+
+
 Web application for requesting, approving, assigning and tracking official
 vehicle trips. Built with **Google Apps Script + Google Sheets**, a single-page
 **Bootstrap 5** UI, Thai interface, and English schema/code.
