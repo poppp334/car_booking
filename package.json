@@ -1,0 +1,15 @@
+{
+  "name": "vehicle-booking-system",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ระบบจองยานพาหนะออนไลน์ — Google Apps Script + Google Sheets",
+  "scripts": {
+    "test": "node --test tests/rules.test.js tests/integration.test.js",
+    "test:rules": "node --test tests/rules.test.js",
+    "test:integration": "node --test tests/integration.test.js"
+  },
+  "devDependencies": {
+    "@google/clasp": "^3.4.1",
+    "acorn": "^8.19.0"
+  }
+}
