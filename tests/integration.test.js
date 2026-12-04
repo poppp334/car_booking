@@ -615,3 +615,84 @@ test('the JSONP transport wraps the gateway for cross-origin clients', () => {
   const evil = app.R.jsonp_({ action: 'authState', callback: 'alert(1);//', args: '[]', token: '' });
   assert.ok(evil.getContent().startsWith('callback('));
 });
+
+/* ------------------------- admin edit & status override ------------------------ */
+function adminApp() {
+  const app = loadApp('deployer@example.com');
+  const msg = app.R.setupSpreadsheet();
+  const password = /รหัสผ่าน: (\S+)/.exec(msg)[1];
+  return { app, password };
+}
+
+test('admin can correct a booking in any status; nobody else can', () => {
+  const { app, password } = adminApp();
+  const adminToken = app.R.authLogin_('admin', password).token;
+
+  // Pick the seeded Approved and Completed rows.
+  const all = app.R.listBookings({});
+  const approved = all.filter((b) => b.Status === 'Approved')[0];
+  const completed = all.filter((b) => b.Status === 'Completed')[0];
+  assert.ok(approved && completed, 'seed must include approved and completed rows');
+
+  const payload = (b, over) => Object.assign({
+    BookingID: b.BookingID, RequestDate: b.RequestDate, Requester: b.Requester,
+    Department: b.Department, Phone: b.Phone, Purpose: b.Purpose,
+    Destination: b.Destination, Province: b.Province,
+    StartDate: b.StartDate, StartTime: b.StartTime, EndDate: b.EndDate, EndTime: b.EndTime,
+    Passengers: b.Passengers, VehicleType: b.VehicleType, Notes: b.Notes || ''
+  }, over || {});
+
+  // Owner of an Approved booking still cannot edit it.
+  const owner = app.R.api('authLogin', ['admin', password]).data;
+  assert.ok(owner.token);
+
+  // The owner is a normal user, not an admin: still locked once Approved.
+  app.env.setUser('user.it@example.com');
+  assert.throws(() => app.R.saveBooking(payload(approved, { Destination: 'แก้โดยเจ้าของ' })),
+    /แก้ไขได้เฉพาะ|ไม่มีสิทธิ์/);
+
+  // Admin edits an Approved booking -> dates move, assignment is re-checked.
+  const edited = app.R.api('saveBooking',
+    [payload(approved, { Destination: 'ศาลากลางจังหวัด', StartDate: approved.StartDate })], adminToken);
+  assert.equal(edited.ok, true, edited.error);
+  assert.equal(edited.data.booking.Destination, 'ศาลากลางจังหวัด');
+  assert.ok(edited.data.booking.VehicleID, 'approved booking must keep a vehicle');
+  assert.ok(edited.data.booking.DriverID, 'approved booking must keep a driver');
+
+  // Admin edits a Completed booking.
+  const done = app.R.api('saveBooking',
+    [payload(completed, { Destination: 'แก้ย้อนหลังได้' })], adminToken);
+  assert.equal(done.ok, true, done.error);
+  assert.equal(done.data.booking.Destination, 'แก้ย้อนหลังได้');
+});
+
+test('admin can override a booking status, with side effects', () => {
+  const { app, password } = adminApp();
+  const adminToken = app.R.authLogin_('admin', password).token;
+  const pending = app.R.listBookings({ status: 'Pending' })[0];
+
+  // A normal user token cannot do it.
+  app.R.authRegister_({ Username: 'norm', Password: 'normpass1', Name: 'Norm', Department: 'ฝ่ายไอที' });
+  const pendingUser = app.R.listPendingUsers()[0];
+  app.R.approveUser(pendingUser.UserID, 'User', 'ฝ่ายไอที');
+  const userToken = app.R.authLogin_('norm', 'normpass1').token;
+  const denied = app.R.api('setBookingStatus', [pending.BookingID, 'Approved'], userToken);
+  assert.equal(denied.ok, false);
+
+  // Admin: Pending -> Approved assigns vehicle + driver.
+  const approved = app.R.api('setBookingStatus', [pending.BookingID, 'Approved'], adminToken);
+  assert.equal(approved.ok, true, approved.error);
+  const detail = app.R.getBookingDetail(pending.BookingID);
+  assert.equal(detail.booking.Status, 'Approved');
+  assert.ok(detail.booking.VehicleID && detail.booking.DriverID);
+
+  // Admin: -> Completed stamps CompletedAt.
+  const completed = app.R.api('setBookingStatus', [pending.BookingID, 'Completed'], adminToken);
+  assert.equal(completed.ok, true, completed.error);
+  assert.ok(app.R.getBookingDetail(pending.BookingID).booking.CompletedAt);
+
+  // Invalid status and missing reject reason are refused.
+  assert.equal(app.R.api('setBookingStatus', [pending.BookingID, 'Nonsense'], adminToken).ok, false);
+  const other = app.R.listBookings({})[0];
+  assert.equal(app.R.api('setBookingStatus', [other.BookingID, 'Rejected'], adminToken).ok, false);
+});

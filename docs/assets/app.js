@@ -491,8 +491,11 @@ function bookingRowActions(b) {
   const mine = String(b.CreatedBy || '').toLowerCase() === String(me().Email || '').toLowerCase();
   let html = '<div class="d-flex gap-1">';
   html += '<button class="btn btn-sm btn-outline-secondary btn-icon" data-view="' + esc(b.BookingID) + '" title="รายละเอียด"><i class="fa-solid fa-eye"></i></button>';
-  if (b.Status === 'Pending' && (r === 'Admin' || mine)) {
+  if (r === 'Admin' || (b.Status === 'Pending' && mine)) {
     html += '<button class="btn btn-sm btn-outline-primary btn-icon" data-edit="' + esc(b.BookingID) + '" title="แก้ไข"><i class="fa-solid fa-pen"></i></button>';
+  }
+  if (r === 'Admin') {
+    html += '<button class="btn btn-sm btn-outline-dark btn-icon" data-status="' + esc(b.BookingID) + '" title="เปลี่ยนสถานะ"><i class="fa-solid fa-shuffle"></i></button>';
   }
   if (b.Status === 'Pending' && (r === 'Admin' || r === 'Manager')) {
     html += '<button class="btn btn-sm btn-outline-success btn-icon" data-approve="' + esc(b.BookingID) + '" title="อนุมัติ"><i class="fa-solid fa-check"></i></button>';
@@ -518,6 +521,7 @@ function bindBookingRowActions(root) {
   root.querySelectorAll('[data-approve]').forEach((b) => b.addEventListener('click', () => doApprove(b.getAttribute('data-approve'))));
   root.querySelectorAll('[data-reject]').forEach((b) => b.addEventListener('click', () => doReject(b.getAttribute('data-reject'))));
   root.querySelectorAll('[data-cancel]').forEach((b) => b.addEventListener('click', () => doCancel(b.getAttribute('data-cancel'))));
+  root.querySelectorAll('[data-status]').forEach((b) => b.addEventListener('click', () => openStatusModal(b.getAttribute('data-status'))));
   root.querySelectorAll('[data-start]').forEach((b) => b.addEventListener('click', () => doStart(b.getAttribute('data-start'))));
   root.querySelectorAll('[data-complete]').forEach((b) => b.addEventListener('click', () => doComplete(b.getAttribute('data-complete'))));
 }
@@ -599,6 +603,41 @@ async function openBooking(id) {
     else if (act === 'cancel') { modal.modal.hide(); await doCancel(b.BookingID); }
     else if (act === 'reassign') { modal.modal.hide(); await openReassign(b); }
   }));
+}
+
+async function openStatusModal(id) {
+  const detail = await api('getBookingDetail', id);
+  const b = detail.booking;
+  const options = Object.keys(STATUS_LABEL).map((s) =>
+    '<option value="' + s + '"' + (s === b.Status ? ' selected' : '') + '>' + esc(STATUS_LABEL[s]) + '</option>').join('');
+  const modal = openModal(
+    '<div class="modal-header"><h5 class="modal-title">เปลี่ยนสถานะ ' + esc(b.BookingID) + '</h5>' +
+    '<button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>' +
+    '<div class="modal-body"><div class="hint mb-3">ปัจจุบัน: ' + statusBadge(b.Status) + '</div>' +
+    '<div class="mb-3"><label class="form-label">สถานะใหม่</label>' +
+    '<select class="form-select" id="stStatus">' + options + '</select></div>' +
+    '<div class="mb-2 d-none" id="stReasonWrap"><label class="form-label">เหตุผลที่ไม่อนุมัติ</label>' +
+    '<textarea class="form-control" id="stReason" rows="2"></textarea></div>' +
+    '<div class="hint">การเปลี่ยนสถานะมีผลจริง: อนุมัติ = จัดรถให้อัตโนมัติ, เสร็จสิ้น = บันทึกเวลา, ไม่อนุมัติ = ต้องมีเหตุผล</div>' +
+    '<div id="stError" class="auth-error d-none mt-3"></div></div>' +
+    '<div class="modal-footer"><button class="btn btn-outline-secondary btn-sm" data-bs-dismiss="modal">ยกเลิก</button>' +
+    '<button class="btn btn-brand btn-sm" id="stSave">บันทึกสถานะ</button></div>', 'modal-md'
+  );
+  const sel = modal.el.querySelector('#stStatus');
+  const reasonWrap = modal.el.querySelector('#stReasonWrap');
+  const syncReason = () => reasonWrap.classList.toggle('d-none', sel.value !== 'Rejected');
+  sel.addEventListener('change', syncReason);
+  syncReason();
+  modal.el.querySelector('#stSave').addEventListener('click', async () => {
+    const err = modal.el.querySelector('#stError');
+    const show = (m) => { err.textContent = m; err.classList.remove('d-none'); };
+    try {
+      await api('setBookingStatus', b.BookingID, sel.value, modal.el.querySelector('#stReason').value.trim());
+      toast('success', 'เปลี่ยนสถานะแล้ว');
+      modal.modal.hide();
+      await refresh();
+    } catch (e) { show(e.message); }
+  });
 }
 
 async function doApprove(id) {
@@ -689,7 +728,8 @@ views['new-booking'] = async function (qs) {
   $('#view').innerHTML =
     '<form id="bookingForm" class="card form-card" novalidate>' +
     '<div class="d-flex justify-content-between align-items-center mb-3">' +
-    '<h5 class="mb-0">' + (id ? 'แก้ไขคำขอ ' + esc(id) : 'สร้างคำขอจองรถ') + '</h5>' +
+    '<h5 class="mb-0">' + (id ? 'แก้ไขคำขอ ' + esc(id) : 'สร้างคำขอจองรถ') +
+    (id && role() === 'Admin' ? ' <span class="role-pill">ผู้ดูแลระบบ: แก้ได้ทุกสถานะ</span>' : '') + '</h5>' +
     '<button type="button" class="btn btn-outline-secondary btn-sm" id="btnBack"><i class="fa-solid fa-arrow-left me-1"></i> กลับ</button></div>' +
     '<div class="grid two">' +
     field('RequestDate', 'วันที่ยื่นคำขอ', 'date', b.RequestDate || today(), true) +

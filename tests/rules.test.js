@@ -217,13 +217,17 @@ test('canTransition encodes the approval and trip lifecycle', () => {
   assert.equal(R.canTransition('Pending', 'Pending', 'Admin'), false);
 });
 
-test('canEdit only allows Pending bookings for owner/manager/admin', () => {
+test('canEdit: admin may correct any booking, everyone else only Pending', () => {
   assert.equal(R.canEdit('Pending', 'User', true), true);
   assert.equal(R.canEdit('Pending', 'User', false), false);
   assert.equal(R.canEdit('Pending', 'Manager', false, true), true);
   assert.equal(R.canEdit('Pending', 'Manager', false, false), false);
-  assert.equal(R.canEdit('Pending', 'Admin', false), true);
-  assert.equal(R.canEdit('Approved', 'Admin', true), false);
+
+  ['Approved', 'InProgress', 'Completed', 'Rejected', 'Cancelled'].forEach((status) => {
+    assert.equal(R.canEdit(status, 'Admin', false), true, 'admin must fix ' + status);
+    assert.equal(R.canEdit(status, 'User', true), false, 'owner must not edit ' + status);
+    assert.equal(R.canEdit(status, 'Manager', false, true), false, 'manager must not edit ' + status);
+  });
 });
 
 test('canCancel respects ownership and trip start', () => {

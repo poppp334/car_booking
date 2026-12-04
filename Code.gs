@@ -671,8 +671,9 @@ function canTransition(from, to, role, ctx) {
 
 /** Editing is allowed only while Pending, by owner / dept manager / admin. */
 function canEdit(status, role, isOwner, inScope) {
-  if (status !== STATUS.PENDING) return false;
+  // Admins correct any record; everyone else only while it is still Pending.
   if (role === 'Admin') return true;
+  if (status !== STATUS.PENDING) return false;
   if (role === 'Manager' && inScope) return true;
   return !!isOwner;
 }
@@ -824,6 +825,62 @@ function getBookingDetail(id) {
   };
 }
 
+
+/**
+ * Admin-only status override. Applies the same side effects as the normal flow
+ * (assignment on approval, timestamp on completion, reason on rejection) so a
+ * hand-edited record cannot end up in an impossible state.
+ */
+function setBookingStatus(id, status, reason) {
+  var session = requireRole_(['Admin']);
+  var next = String(status || '');
+  if (ENUMS.BOOKING_STATUS.indexOf(next) < 0) throw new Error('สถานะไม่ถูกต้อง');
+
+  return withLock_(function () {
+    var existing = readObjects_(SHEETS.BOOKINGS).map(normalizeBooking_);
+    var current = existing.filter(function (b) { return b.BookingID === String(id); })[0];
+    if (!current) throw new Error('ไม่พบรายการจอง ' + id);
+    var patch = { Status: next };
+
+    if (next === STATUS.PENDING) {
+      patch.VehicleID = ''; patch.DriverID = ''; patch.ApprovedBy = '';
+      patch.ApprovedAt = ''; patch.RejectReason = ''; patch.AssignedAt = ''; patch.CompletedAt = '';
+    } else if (next === STATUS.APPROVED) {
+      var req = {
+        VehicleType: current.VehicleType, Passengers: current.Passengers,
+        StartDate: current.StartDate, StartTime: current.StartTime,
+        EndDate: current.EndDate, EndTime: current.EndTime
+      };
+      var others = existing.filter(function (b) { return b.BookingID !== current.BookingID; });
+      var vehicle = current.VehicleID
+        ? { VehicleID: current.VehicleID }
+        : pickVehicle(readObjects_(SHEETS.VEHICLES), others, req);
+      var driver = current.DriverID
+        ? { DriverID: current.DriverID }
+        : pickDriver(readObjects_(SHEETS.DRIVERS), others, req);
+      if (!vehicle || !driver) throw new Error('ไม่มีรถหรือพนักงานขับรถว่างในช่วงเวลาที่ขอ');
+      patch.VehicleID = vehicle.VehicleID;
+      patch.DriverID = driver.DriverID;
+      patch.ApprovedBy = session.user.Email || session.user.Username;
+      patch.ApprovedAt = nowStamp_();
+      patch.AssignedAt = nowStamp_();
+      patch.RejectReason = '';
+      patch.CompletedAt = '';
+    } else if (next === STATUS.REJECTED) {
+      if (!String(reason || '').trim()) throw new Error('กรุณาระบุเหตุผลที่ไม่อนุมัติ');
+      patch.RejectReason = String(reason).trim();
+      patch.VehicleID = ''; patch.DriverID = ''; patch.AssignedAt = '';
+    } else if (next === STATUS.COMPLETED) {
+      patch.CompletedAt = nowStamp_();
+    }
+
+    updateObject_(SHEETS.BOOKINGS, 'BookingID', current.BookingID, patch);
+    logAudit_(session.user.Email, session.user.Role, 'STATUS_OVERRIDE', 'Booking', current.BookingID,
+      current.Status + ' -> ' + next);
+    return getBookingDetail(current.BookingID);
+  });
+}
+
 function saveBooking(payload) {
   var session = requireSession_();
   if (session.user.Role === 'Driver') throw new Error('พนักงานขับรถไม่สามารถสร้างหรือแก้ไขคำขอจอง');
@@ -845,7 +902,7 @@ function saveBooking(payload) {
       if (!current) throw new Error('ไม่พบรายการจอง ' + data.BookingID);
       var ctx = bookingContext_(session, current);
       if (!canEdit(current.Status, ctx.role, ctx.isOwner, ctx.inScope)) {
-        throw new Error('แก้ไขได้เฉพาะรายการที่รออนุมัติ และต้องเป็นเจ้าของหรือผู้มีสิทธิ์เท่านั้น');
+        throw new Error('แก้ไขได้เฉพาะรายการที่รออนุมัติ (ผู้ดูแลระบบแก้ไขได้ทุกสถานะ)');
       }
       if (session.user.Role === 'Manager' && current.Department !== session.user.Department) {
         throw new Error('ไม่สามารถแก้ไขรายการของหน่วยงานอื่น');
@@ -868,6 +925,30 @@ function saveBooking(payload) {
       };
       if (data.Attachment && data.Attachment.data) {
         patch.AttachmentURL = uploadAttachment_(current.BookingID, data.Attachment);
+      }
+
+      // If the trip window, vehicle type or headcount moved on an already
+      // assigned booking, the old vehicle/driver may no longer fit. Re-run the
+      // same rules the approval path uses instead of leaving a broken pairing.
+      var reassign = String(current.VehicleType) !== String(patch.VehicleType) ||
+        Number(current.Passengers) !== Number(patch.Passengers) ||
+        bookingStartMs_(current) !== toMillis_(patch.StartDate, patch.StartTime) ||
+        bookingEndMs_(current) !== toMillis_(patch.EndDate, patch.EndTime);
+      if (reassign && (current.Status === STATUS.APPROVED || current.Status === STATUS.IN_PROGRESS)) {
+        var reassignReq = {
+          VehicleType: patch.VehicleType, Passengers: patch.Passengers,
+          StartDate: patch.StartDate, StartTime: patch.StartTime,
+          EndDate: patch.EndDate, EndTime: patch.EndTime
+        };
+        var others = existing.filter(function (b) { return b.BookingID !== current.BookingID; });
+        var newVehicle = pickVehicle(readObjects_(SHEETS.VEHICLES), others, reassignReq);
+        var newDriver = pickDriver(readObjects_(SHEETS.DRIVERS), others, reassignReq);
+        if (!newVehicle || !newDriver) {
+          throw new Error('ไม่มีรถหรือพนักงานขับรถว่างในช่วงเวลาใหม่ กรุณาเลือกช่วงอื่น');
+        }
+        patch.VehicleID = newVehicle.VehicleID;
+        patch.DriverID = newDriver.DriverID;
+        patch.AssignedAt = nowStamp_();
       }
       updateObject_(SHEETS.BOOKINGS, 'BookingID', current.BookingID, patch);
       logAudit_(session.user.Email, session.user.Role, 'EDIT_BOOKING', 'Booking', current.BookingID, '');
@@ -2516,6 +2597,7 @@ var ACTIONS = {
   saveSettings: saveSettings,
   listAudit: listAudit,
   seedExamples: seedExamples,
+  setBookingStatus: setBookingStatus,
   setupSpreadsheet: function () { requireRole_(['Admin']); return setupSpreadsheet(); },
   setupTriggers: function () { requireRole_(['Admin']); return setupTriggers(); },
   dailyBackup: function () { requireRole_(['Admin']); return dailyBackup(); }
@@ -2582,6 +2664,7 @@ if (typeof module !== 'undefined' && module.exports) {
     listPendingUsers: listPendingUsers,
     ensureAdminCredentials_: ensureAdminCredentials_,
     resetAdminPassword: resetAdminPassword,
+    setBookingStatus: setBookingStatus,
     readSession_: readSession_,
     jsonp_: jsonp_,
     hashPassword_: hashPassword_
