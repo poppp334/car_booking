@@ -2411,6 +2411,8 @@ function ensureAdminCredentials_() {
     Salt: salt,
     PasswordHash: hashPassword_(password, salt)
   });
+  // Printed so the operator can read it in the execution log.
+  try { console.log('ชื่อผู้ใช้: ' + username + '\nรหัสผ่าน: ' + password); } catch (e) {}
   return { username: username, password: password };
 }
 
